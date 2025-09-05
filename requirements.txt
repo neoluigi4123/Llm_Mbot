@@ -1,0 +1,6 @@
+ollama
+requests
+chardet
+striprtf
+pillow
+pyserial
