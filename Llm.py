@@ -4,6 +4,7 @@ Llm Function Script
 from ollama import Client
 from ollama._types import ResponseError
 import json
+import re
 
 import conf_module
 import robot
@@ -15,29 +16,6 @@ DEFAULT_MODEL = conf_module.load_conf('DEFAULT_MODEL')
 ollama_client = Client(
     host=LINK
 )
-
-tools = [{
-        'type': 'function',
-        'function': {
-            'name': 'Action',
-            'description': 'Do the action of your choice',
-            'parameters': {
-                'type': 'object',
-                'properties': {
-                    'reply': {
-                        'type': 'string',
-                        'description': 'Respond to the user about what you will do. Give context.'
-                    },
-                    'action': {
-                        'type': 'string',
-                        'description': "The action to do, can be: 'stop', 'move forward', 'move backward', 'turn right' or 'turn left'."
-                    }
-                },
-                'required': ['reply', 'action']
-            }
-        }
-    },
-]
 
 context = []
 
@@ -118,24 +96,6 @@ def summarize_chat(num: int = 10, model: str = DEFAULT_MODEL):
         json.dump(context, f, ensure_ascii=False, indent=2)
 
 
-def get_tool_type(tool_call):
-    """Run the proper tool called and output its result."""
-    tool_name = tool_call['function'].get('name')
-    reply = tool_call['function']['arguments'].get('reply')
-    if reply:
-        save_context(reply, 'assistant')
-        send_message(reply)
-
-    if tool_name == 'Action':
-        action = tool_call['function']['arguments'].get('action')
-        return robot.move(action)
-    
-    else:
-        error_msg = f"Unknown tool type: {tool_name}"
-        print(error_msg)
-        return error_msg
-
-
 def save_context(content, role='user', image_path: list = None):
     if image_path:
         context.append({
@@ -163,7 +123,7 @@ def save_context(content, role='user', image_path: list = None):
         raise RuntimeError(f"Couldn't save context: {e}")
 
 
-def chat(content: str, role: str = 'user', model: str = DEFAULT_MODEL, thinking: str = 'auto', num_retry_fail: int = 5):
+def chat(content: str, role: str = 'user', model: str = DEFAULT_MODEL, num_retry_fail: int = 5):
     """Generate a reply from the LLM with optional multimodal tool calling.
 
     Args:
@@ -171,8 +131,6 @@ def chat(content: str, role: str = 'user', model: str = DEFAULT_MODEL, thinking:
         role (str, optional): The role to label the message with. 
             Options: 'user', 'assistant', 'system'. Defaults to 'user'.
         model (str, optional): The model to use for generation. Defaults to 'qwen3:8b'.
-        thinking (str, optional): Whether to enable tool calling.
-            Options: 'auto', 'true', 'false'. Defaults to 'auto'.
     Returns:
         str: The generated reply from the model.
     """
@@ -181,42 +139,32 @@ def chat(content: str, role: str = 'user', model: str = DEFAULT_MODEL, thinking:
             if model == None:
                 model = DEFAULT_MODEL
 
-            generate = True
-            tool_calling = False
-
             save_context(content, role=role)
 
-            while generate == True:
+            response = ollama_client.chat(
+                model=model,
+                messages=context,
+                think=False,
+                stream=False,
+            )
 
-                if thinking.lower() == 'auto':
-                    pass
-                elif thinking.lower() == 'true':
-                    tool_calling = True
-                elif thinking.lower() == 'false':
-                    tool_calling = False
+            logs.append(response.model_dump(mode='json'))
+            with open("logs.json", "w", encoding="utf-8") as f:
+                json.dump(logs, f, ensure_ascii=False, indent=2)
 
-                response = ollama_client.chat(
-                    model=model,
-                    messages=context,
-                    tools=tools,
-                    think=tool_calling,
-                    stream=False,
-                )
+            if response['message'].get('content'):
+                save_context(response['message']['content'], 'assistant')
+                result = response['message']['content']
+                match = re.search(r"\[(.*?)\]", result)
+                if match:
+                    action = match.group(1)
+                    robot.move(action)
+                    print("Action:", action)
+                else:
+                    print("No action found")
 
-                logs.append(response.model_dump(mode='json'))
-                with open("logs.json", "w", encoding="utf-8") as f:
-                    json.dump(logs, f, ensure_ascii=False, indent=2)
-                if response['message'].get('content'):
-                    save_context(response['message']['content'], 'assistant')
-                    return(response['message']['content'])
-                elif 'tool_calls' in response['message']:
-                    for tool_call in response['message']['tool_calls']:
-                        tool_result = get_tool_type(tool_call)
-                        save_context(str(tool_result), 'tool')
-                        with open("context.json", "w", encoding="utf-8") as f:
-                            json.dump(context, f, ensure_ascii=False, indent=2)
-                    generate = True
-                    tool_calling = True
+                return(response['message']['content'])
+                
         except ResponseError as e:
             if e.status_code == "524":
                 num_retry_fail -= 1
@@ -228,10 +176,3 @@ def get_model_list():
     """Return a list of all available models on the Ollama server."""
     models_info = ollama_client.list()
     return [model["model"] for model in models_info.get("models", [])]
-
-
-def send_message(msg: str, flush: bool = False):
-    if flush:
-        print(msg, end="", flush=True)
-    else:
-        print(msg)

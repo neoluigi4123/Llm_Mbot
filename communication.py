@@ -1,10 +1,18 @@
 import serial
 import time
 
-ser = serial.Serial('/dev/ttyUSB1', 115200, timeout=1.0)
-time.sleep(1.5)
-ser.reset_input_buffer()
-print("Serial OK")
+devices = ["/dev/ttyUSB0", "/dev/ttyUSB1"]
+
+for device in devices:
+	try:
+		ser = serial.Serial(device, 115200, timeout=1.0)
+		time.sleep(1.5)
+		ser.reset_input_buffer()
+		break
+	except:
+		print(f"{device} not connected")
+
+	print(f"Serial {device} OK")
 
 def GET():
 	try:
